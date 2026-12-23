@@ -61,6 +61,23 @@ test('importing a deleted session wins over the deletion on every device', async
   assert.equal(a.api.deletedSessionIds().has('x'), true, 'deleting again wins once more')
 })
 
+test('importing before the deletion made on another device is known also wins, without uploading the mark', async () => {
+  const files = new Map()
+  const a = device('a', files), b = device('b', files)
+  a.api.markSessionsDeleted(['x'])
+  await a.api.pushData({ settings: {}, sessions: [] })
+  await new Promise((done) => setTimeout(done, 5))
+  b.api.markSessionsRestored(['x', 'never-deleted'])
+  await b.api.pushData({ settings: {}, sessions: [session('x')] })
+  await b.api.pullSessions()
+  assert.equal(b.api.deletedSessionIds().size, 0)
+  await b.api.pushData({ settings: {}, sessions: [session('x')] })
+  assert.deepEqual(b.ids(), ['x'])
+  assert.equal(files.get('focus/data.b.json').includes('never-deleted'), false)
+  await a.api.pullSessions()
+  assert.equal(a.api.deletedSessionIds().size, 0)
+})
+
 test('an empty upload never shrinks the remote list, and a file from an older version is accepted', async () => {
   const a = device('a')
   await a.api.pushData({ settings: {}, sessions: [session('old')] })

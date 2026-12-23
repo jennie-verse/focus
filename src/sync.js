@@ -373,7 +373,8 @@ export function markSessionsDeleted(ids) {
 
 export function markSessionsRestored(ids) {
   const all = readTombstones()
-  changeTombstones(ids.filter((id) => all.has(id)).map((id) => ({ id, restoredAt: Math.max(Date.now(), all.get(id).deletedAt + 1) })))
+  // 아직 받지 못한 다른 기기의 삭제가 나중에 도착해도 이번 가져오기가 이기도록, 표시가 없던 id 도 남깁니다.
+  changeTombstones(ids.map((id) => ({ id, restoredAt: Math.max(Date.now(), (all.get(id)?.deletedAt || 0) + 1) })))
 }
 
 /* ── A. 기기 간 동기화 ─────────────────────────────────────────────────── */
@@ -423,7 +424,8 @@ async function pushDataNow({ settings, sessions }) {
     if (!previous || Number(item.endedAt) >= Number(previous.endedAt)) merged.set(item.id, item)
   })
 
-  const tombstones = readTombstones()
+  // 지운 적 없는 행(가져오기 표시만 있는 것)은 이 기기에만 둡니다.
+  const tombstones = new Map([...readTombstones()].filter(([, row]) => row.deletedAt > 0))
   const body = `${JSON.stringify({
     v: 1,
     app: NAMESPACE,
