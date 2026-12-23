@@ -15,6 +15,7 @@ export function toast(message) {
 // Returns a Promise<boolean>.
 export function confirmModal({ title, message, confirmLabel, danger = false }) {
   return new Promise((resolve) => {
+    const previous = document.activeElement
     const host = document.getElementById('modal-host')
     const overlay = document.createElement('div')
     overlay.className = 'modal-overlay'
@@ -45,13 +46,26 @@ export function confirmModal({ title, message, confirmLabel, danger = false }) {
     overlay.appendChild(modal)
     host.appendChild(overlay)
 
+    function onKeydown(event) {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        close(false)
+      } else if (event.key === 'Tab') {
+        // Only two controls: Tab and Shift+Tab both go to the other one.
+        event.preventDefault()
+        ;(document.activeElement === cancelBtn ? confirmBtn : cancelBtn).focus()
+      }
+    }
     function close(result) {
+      document.removeEventListener('keydown', onKeydown, true)
       host.removeChild(overlay)
+      if (previous?.isConnected) previous.focus({ preventScroll: true })
       resolve(result)
     }
     overlay.addEventListener('mousedown', (event) => { if (event.target === overlay) close(false) })
     cancelBtn.addEventListener('click', () => close(false))
     confirmBtn.addEventListener('click', () => close(true))
-    confirmBtn.focus()
+    document.addEventListener('keydown', onKeydown, true)
+    ;(danger ? cancelBtn : confirmBtn).focus()
   })
 }

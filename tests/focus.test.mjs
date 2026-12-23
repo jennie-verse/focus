@@ -143,9 +143,9 @@ test('stats helpers are unchanged: streak, today totals, and 7-day buckets', () 
 
 test('Focus app connects finish, backup import, single delete, and delete-all after local storage calls', async () => {
   const app = await readFile(new URL('../src/app.js', import.meta.url), 'utf8')
-  assert.match(app, /await replaceSessions\(\[\.\.\.merged\.values\(\)\]\)\s+JournalApi\.queueSessions\(backup\.sessions\)/)
-  assert.match(app, /await deleteSession\(id\)\s+if \(removed\) JournalApi\.queueSession/)
-  assert.match(app, /await clearSessions\(\)\s+removed\.forEach/)
+  assert.match(app, /await mergeSessions\(imported\)\s+JournalApi\.queueSessions\(backup\.sessions\)/)
+  assert.match(app, /await deleteSession\(id\)[\s\S]{0,250}?if \(removed\) JournalApi\.queueSession/)
+  assert.match(app, /await clearSessions\(\)[\s\S]{0,250}?removed\.forEach/)
 })
 
 test('journal opt-in uses a separate default-off key and a dynamic shared/v2 import', async () => {
@@ -155,9 +155,9 @@ test('journal opt-in uses a separate default-off key and a dynamic shared/v2 imp
   assert.doesNotMatch(source, /@vite-ignore/)
 })
 
-test('shared sync v1 is loaded only when sync work is requested, via a plain relative import', async () => {
+test('shared sync v2 is loaded only when sync work is requested, via a plain relative import', async () => {
   const source = await readFile(new URL('../src/sync.js', import.meta.url), 'utf8')
-  assert.match(source, /import\('\.\.\/\.\.\/shared\/v1\/sync\.js'\)/)
+  assert.match(source, /import\('\.\.\/\.\.\/shared\/v2\/sync\.js'\)/)
   assert.doesNotMatch(source, /@vite-ignore|import\.meta\.url/)
   assert.match(source, /const CONTEXT_KEY = `\$\{NAMESPACE\}\.syncContextId`/)
   assert.match(source, /export function getContextId\(\) \{\s+return readItem\(CONTEXT_KEY, ''\)/)
@@ -220,7 +220,7 @@ test('wide/unfolded screens: two-column main and settings, touch-action, overscr
   assert.match(css, /input, label, summary, a \{ touch-action: manipulation/)
   assert.match(css, /\.sync-field input \{[^}]*font-size: 16px/)
   const version = await readFile(new URL('../src/version.js', import.meta.url), 'utf8')
-  assert.match(version, /APP_BUILD = '2026\.11\.17-duocheck1'/)
+  assert.match(version, /APP_BUILD = '2026\.12\.23-audit1'/)
 })
 
 test('landscape side safe-area insets survive the 740px rule and the records summary is a 44px target', async () => {

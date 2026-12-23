@@ -19,7 +19,7 @@ let sharedPromise = null
 
 async function api() {
   if (!sharedPromise) {
-    sharedPromise = import('../../shared/v1/sync.js').catch((cause) => {
+    sharedPromise = import('../../shared/v2/sync.js').catch((cause) => {
       sharedPromise = null
       const error = new Error('The shared sync module could not be loaded.')
       error.type = 'network'
@@ -44,6 +44,7 @@ export const KEYS = Object.freeze({
   lastSyncAt: 'focus.lastSyncAt',
   lastRemoteBackupAt: 'focus.lastRemoteBackupAt',
   pendingEvents: 'focus.pendingEvents',
+  sessionTombstones: 'focus.sessionTombstones.v1',
 })
 
 const BACKUP_KEEP = 12
@@ -306,7 +307,7 @@ export async function flushEvents() {
 
   let sent = 0
   let firstError = null
-  const stillPending = []
+  const delivered = new Map()
 
   for (const [month, events] of byMonth) {
     // 이름 순서가 <앱>.<기기>.<YYYY-MM>.json 이어야 atlas·trace 파서가 알아봅니다.
@@ -316,15 +317,63 @@ export async function flushEvents() {
     try {
       await writeEventMonth(cfg, path, events)
       sent += events.length
+      events.forEach((event) => delivered.set(event.id, JSON.stringify(event)))
     } catch (error) {
       firstError ||= error
-      stillPending.push(...events)
     }
   }
 
+  // 보내는 동안 새로 쌓인 이벤트가 있을 수 있어, 큐를 다시 읽고 보낸 것만 뺍니다.
+  const stillPending = pendingEvents().filter((event) => delivered.get(event.id) !== JSON.stringify(event))
   writeItem(KEYS.pendingEvents, JSON.stringify(stillPending))
   if (firstError && sent === 0) throw firstError
   return { sent, remaining: stillPending.length }
+}
+
+/* ── 지운 세션 표시(tombstone) ─────────────────────────────────────────────
+
+   원격 파일은 합집합으로만 쌓이므로, 지웠다는 사실을 따로 남겨야 다음 동기화에서
+   되살아나지 않습니다. `{ id, deletedAt, restoredAt? }` 이고 두 시각 모두 최신 값으로
+   합칩니다. 백업 가져오기로 되살린 기록은 restoredAt 이 더 늦어 다시 보입니다.
+   이전 버전 기기는 이 필드를 무시합니다. */
+
+function readTombstones() {
+  const rows = parseJson(readItem(KEYS.sessionTombstones, '[]'), [])
+  return new Map((Array.isArray(rows) ? rows : []).filter((row) => typeof row?.id === 'string').map((row) => [row.id, row]))
+}
+
+function changeTombstones(rows) {
+  const all = readTombstones()
+  let changed = false
+  rows.forEach((row) => {
+    if (typeof row?.id !== 'string' || !row.id) return
+    const previous = all.get(row.id)
+    const deletedAt = Math.max(Number(previous?.deletedAt) || 0, Number(row.deletedAt) || 0)
+    const restoredAt = Math.max(Number(previous?.restoredAt) || 0, Number(row.restoredAt) || 0)
+    if (previous && deletedAt === previous.deletedAt && restoredAt === (previous.restoredAt || 0)) return
+    all.set(row.id, { id: row.id, deletedAt, ...(restoredAt ? { restoredAt } : {}) })
+    changed = true
+  })
+  if (changed) writeItem(KEYS.sessionTombstones, JSON.stringify([...all.values()]))
+}
+
+function deletedRow(row) {
+  return Boolean(row) && row.deletedAt > (row.restoredAt || 0)
+}
+
+export function deletedSessionIds() {
+  return new Set([...readTombstones().values()].filter(deletedRow).map((row) => row.id))
+}
+
+export function markSessionsDeleted(ids) {
+  const all = readTombstones()
+  // 다른 기기의 시계가 빨라도 이번 결정이 이기도록 이전 시각보다 반드시 늦게 찍습니다.
+  changeTombstones(ids.map((id) => ({ id, deletedAt: Math.max(Date.now(), (all.get(id)?.restoredAt || 0) + 1) })))
+}
+
+export function markSessionsRestored(ids) {
+  const all = readTombstones()
+  changeTombstones(ids.filter((id) => all.has(id)).map((id) => ({ id, restoredAt: Math.max(Date.now(), all.get(id).deletedAt + 1) })))
 }
 
 /* ── A. 기기 간 동기화 ─────────────────────────────────────────────────── */
@@ -340,9 +389,16 @@ function dataPath(contextId) {
     들어와도, 원격 기록이 지워지지 않게 하기 위한 안전장치입니다.
     (2026-08-09: 빈 목록이 올라가 원격 세션 3건이 실제로 사라졌습니다.)
 
-    이 규칙 때문에 한 기기에서 지운 세션은 원격에서 사라지지 않습니다.
-    지우기를 기기 간에 맞추려면 tide 처럼 tombstone 을 따로 둬야 합니다. */
-export async function pushData({ settings, sessions }) {
+    단 하나의 예외는 사용자가 직접 지운 세션입니다. 위의 tombstone 에 있는 id 만 뺍니다.
+    한 번에 하나씩 올려, 세션 저장과 삭제가 겹쳐도 같은 파일을 두고 충돌하지 않게 합니다. */
+let pushQueue = Promise.resolve()
+export function pushData(payload) {
+  const result = pushQueue.then(() => pushDataNow(payload))
+  pushQueue = result.catch(() => {})
+  return result
+}
+
+async function pushDataNow({ settings, sessions }) {
   if (!isReady()) return false
   const Shared = await api()
   const cfg = config()
@@ -354,6 +410,7 @@ export async function pushData({ settings, sessions }) {
   if (existing.exists) {
     const previous = parseJson(existing.content, null)
     const previousSessions = previous?.data?.sessions
+    if (Array.isArray(previous?.data?.sessionTombstones)) changeTombstones(previous.data.sessionTombstones)
     if (Array.isArray(previousSessions)) {
       previousSessions.forEach((item) => {
         if (item && typeof item.id === 'string') merged.set(item.id, item)
@@ -366,12 +423,17 @@ export async function pushData({ settings, sessions }) {
     if (!previous || Number(item.endedAt) >= Number(previous.endedAt)) merged.set(item.id, item)
   })
 
+  const tombstones = readTombstones()
   const body = `${JSON.stringify({
     v: 1,
     app: NAMESPACE,
     context: contextId,
     updatedAt: new Date().toISOString(),
-    data: { settings, sessions: [...merged.values()] },
+    data: {
+      settings,
+      sessions: [...merged.values()].filter((item) => !deletedRow(tombstones.get(item.id))),
+      ...(tombstones.size ? { sessionTombstones: [...tombstones.values()] } : {}),
+    },
   }, null, 2)}\n`
 
   if (body.length > MAX_FILE_BYTES) {
@@ -386,7 +448,8 @@ export async function pushData({ settings, sessions }) {
   return true
 }
 
-/** 모든 기기의 파일을 읽어 세션을 합칩니다. 같은 id 는 endedAt 이 최신인 쪽이 이깁니다. */
+/** 모든 기기의 파일을 읽어 세션을 합칩니다. 같은 id 는 endedAt 이 최신인 쪽이 이깁니다.
+    다른 기기의 지운 표시도 함께 받아 둡니다. 거르는 일은 부르는 쪽이 최신 목록으로 합니다. */
 export async function pullSessions() {
   if (!isReady()) return null
   const Shared = await api()
@@ -403,9 +466,10 @@ export async function pullSessions() {
     if (!file.exists) continue
     const payload = parseJson(file.content, null)
     const sessions = payload?.data?.sessions
+    if (Array.isArray(payload?.data?.sessionTombstones)) changeTombstones(payload.data.sessionTombstones)
     if (!Array.isArray(sessions)) continue
     sessions.forEach((session) => {
-      if (!session || typeof session.id !== 'string') return
+      if (!session || typeof session.id !== 'string' || !session.id || !Number.isFinite(session.endedAt)) return
       const previous = merged.get(session.id)
       if (!previous || Number(session.endedAt) > Number(previous.endedAt)) {
         merged.set(session.id, session)

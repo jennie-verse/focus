@@ -1,12 +1,12 @@
 import {
   DEFAULT_SETTINGS, FONT_SCALES,
   addSession, clearActiveTimer, clearSessions, deleteSession, getSessions,
-  loadActiveTimer, loadSettings, replaceSessions, saveActiveTimer, saveSettings,
+  loadActiveTimer, loadSettings, mergeSessions, saveActiveTimer, saveSettings,
 } from './storage.js'
 import * as SyncApi from './sync.js'
 import * as JournalApi from './journal.js'
 import { formatTimer, getRecentDays, getStreak, getTodayStats } from './stats.js'
-import { secondsFor, createTimer, restoreTimer, makeId, formatMoment, dateInputValue, daysInRange, nextModeAfter, adjustedMinutes } from './model.js'
+import { secondsFor, createTimer, restoreTimer, makeId, formatMoment, dateInputValue, daysInRange, nextModeAfter, adjustedMinutes, readTaskIntake } from './model.js'
 import { toast, confirmModal } from './ui.js'
 
 /* A session shorter than this (e.g. started then reset almost immediately)
@@ -105,12 +105,19 @@ const initialSettings = (() => {
   return loaded
 })()
 
+// An idle timer is not stored, so the task typed for the next session is kept
+// for this window only — enough to survive the reload after an app update.
+const IDLE_TASK_KEY = 'focus-idle-task'
+function loadIdleTask() {
+  try { return sessionStorage.getItem(IDLE_TASK_KEY) || '' } catch { return '' }
+}
+
 const state = {
   settings: initialSettings,
   timer: restoreTimer(initialSettings, loadActiveTimer()),
   sessions: [],
   subject: loadActiveTimer()?.subject ?? localStorage.getItem('focus-last-subject') ?? '',
-  task: loadActiveTimer()?.task || '',
+  task: loadActiveTimer()?.task || loadIdleTask(),
   screen: 'timer',
   confirmClearBusy: false,
   lastBackupAt: Number(localStorage.getItem('focus-last-backup')) || 0,
@@ -169,8 +176,35 @@ function computeDerived() {
   }
 }
 
+// A rebuild replaces every control, so a keyboard user would be thrown back to
+// the top of the page. Text fields are left out: focusing one again would bring
+// the iPhone keyboard back up after a tap on a button.
+const FOCUSABLE = 'button, summary, input[type="checkbox"]'
+function controlKey(node) {
+  return node.getAttribute('aria-label') || node.id || (node.closest('label') || node).textContent
+}
+
+function keepFocus(container, rebuild) {
+  const active = document.activeElement
+  const held = active && container.contains(active) && active.matches(FOCUSABLE) ? active : null
+  const key = held && controlKey(held)
+  const same = (node) => node.tagName === held.tagName && controlKey(node) === key
+  const index = held ? [...container.querySelectorAll(FOCUSABLE)].filter(same).indexOf(held) : -1
+  const primary = Boolean(held?.matches('.timer-actions button'))
+  rebuild()
+  if (!held) return
+  const matches = [...container.querySelectorAll(FOCUSABLE)].filter(same)
+  const next = matches[Math.min(index, matches.length - 1)]
+    || container.querySelector(primary ? '.primary-action' : '.back-button, .app-header .icon-button')
+  next?.focus({ preventScroll: true })
+}
+
 function render() {
   const container = document.getElementById('root')
+  keepFocus(container, () => renderScreen(container))
+}
+
+function renderScreen(container) {
   if (state.screen === 'timer') {
     const derived = computeDerived()
     renderTimerScreen(container, { ...state, ...derived }, timerHandlers)
@@ -239,6 +273,7 @@ function persistTimer() {
     if (!timerStorageWarning) toast('The timer could not be saved on this device. Keep Focus open until you can save your session.')
     timerStorageWarning = true
   }
+  try { sessionStorage.setItem(IDLE_TASK_KEY, state.timer.status === 'idle' ? state.task : '') } catch { /* optional */ }
   document.title = state.timer.status === 'idle' ? 'Focus' : `${formatTimer(state.timer.remainingSeconds)} · Focus`
 }
 
@@ -301,6 +336,14 @@ function setTimer(next) {
   manageWakeLock()
 }
 
+// The timer another tab has started since this one began, if any.
+function timerFromOtherTab(timer) {
+  const stored = loadActiveTimer()
+  if (!stored?.sessionId || stored.sessionId === timer.sessionId) return null
+  const restored = restoreTimer(state.settings, stored)
+  return restored.status === 'idle' ? null : restored
+}
+
 async function finishSession(completed) {
   if (completing) return
   completing = true
@@ -310,7 +353,7 @@ async function finishSession(completed) {
     : timer.remainingSeconds
   const elapsedSeconds = Math.max(1, Math.round(timer.totalSeconds - liveRemaining))
   const session = timer.pendingSession || {
-    id: makeId(),
+    id: timer.sessionId || makeId(),
     mode: timer.mode,
     startedAt: timer.startedAt || Date.now() - elapsedSeconds * 1000,
     endedAt: completed && timer.targetEnd ? Math.min(Date.now(), timer.targetEnd) : Date.now(),
@@ -321,6 +364,19 @@ async function finishSession(completed) {
     completed,
   }
   completed = session.completed
+  // The same timer can be open in a second tab. Whoever ends it first has the
+  // real end time, so an already saved session is never written again.
+  if (timer.sessionId && (await getSessions()).some((item) => item.id === session.id)) {
+    await refreshSessions()
+    const next = timerFromOtherTab(timer) || createTimer('focus', state.settings)
+    state.task = next.task || ''
+    state.subject = next.subject ?? state.subject
+    setTimer(next)
+    completing = false
+    toast('Already saved in another Focus window.')
+    render()
+    return
+  }
   try {
     await addSession(session)
   } catch {
@@ -333,7 +389,7 @@ async function finishSession(completed) {
   if (elapsedSeconds >= MIN_JOURNAL_SESSION_SECONDS) JournalApi.queueSession(session)
   const records = await getSessions()
   state.sessions = records
-  clearActiveTimer()
+  if (!timer.sessionId || !timerFromOtherTab(timer)) clearActiveTimer()
 
   if (completed) {
     if (state.settings.sound) playChime()
@@ -346,8 +402,9 @@ async function finishSession(completed) {
     const completedFocusCount = records.filter((record) => record.mode === 'focus' && record.completed).length
     nextMode = nextModeAfter('focus', completedFocusCount, state.settings.longEvery)
   }
-  const nextTimer = createTimer(nextMode, state.settings, completed && state.settings.autoStart)
-  state.task = ''
+  const nextTimer = (timer.sessionId && timerFromOtherTab(timer)) || createTimer(nextMode, state.settings, completed && state.settings.autoStart)
+  state.task = nextTimer.task || ''
+  state.subject = nextTimer.subject ?? state.subject
   setTimer(nextTimer)
   if (completed && state.settings.autoStart) primeAudio()
   toast(completed ? 'Session complete — saved.' : 'Logged the time you finished.')
@@ -382,22 +439,20 @@ async function runSync({ manual = false } = {}) {
   if (state.screen === 'settings') render()
   try {
     await SyncApi.flushEvents()
-    const local = await getSessions()
     const remote = await SyncApi.pullSessions()
-    const merged = new Map(local.map((item) => [item.id, item]))
-    if (Array.isArray(remote)) {
-      remote.forEach((item) => {
-        if (!item || typeof item.id !== 'string') return
-        const previous = merged.get(item.id)
-        if (!previous || Number(item.endedAt) > Number(previous.endedAt)) merged.set(item.id, item)
-      })
-    }
-    const mergedSessions = [...merged.values()]
-    if (mergedSessions.length > local.length) {
-      await replaceSessions(mergedSessions)
+    // Read after the network wait: a session can finish, or be deleted, meanwhile.
+    // Only the rows that differ are written, never the whole list.
+    const local = new Map((await getSessions()).map((item) => [item.id, item]))
+    const deleted = SyncApi.deletedSessionIds()
+    const incoming = (remote || []).filter((item) => !deleted.has(item.id)
+      && (!local.has(item.id) || Number(item.endedAt) > Number(local.get(item.id).endedAt)))
+    const removed = [...local.keys()].filter((id) => deleted.has(id))
+    if (incoming.length || removed.length) {
+      await mergeSessions(incoming, removed)
       await refreshSessions()
+      if (state.screen === 'timer' && document.activeElement?.tagName !== 'INPUT') render()
     }
-    await SyncApi.pushData({ settings: state.settings, sessions: mergedSessions })
+    await SyncApi.pushData({ settings: state.settings, sessions: await getSessions() })
     readSyncState({ lastError: '', busy: false })
     if (manual) toast('Synced.')
   } catch (error) {
@@ -446,7 +501,14 @@ async function clearSyncToken() {
 async function toggleSync(enabled) {
   if (enabled && !SyncApi.getToken()) { toast('Save a GitHub token first.'); return }
   if (enabled) {
-    await SyncApi.ensureContext(state.labelDraft)
+    try {
+      await SyncApi.ensureContext(state.labelDraft)
+    } catch (error) {
+      readSyncState({ lastError: SyncApi.describeError(error) })
+      toast(error?.type === 'network' ? 'Sync needs a connection the first time. Try again online.' : SyncApi.describeError(error))
+      render()
+      return
+    }
     if (state.labelDraft.trim()) SyncApi.setContextLabel(state.labelDraft)
     state.labelDraft = SyncApi.getContextLabel() || state.labelDraft
   }
@@ -465,7 +527,7 @@ function saveContextLabel() {
 
 async function exportBackup() {
   const backup = JSON.stringify(buildBackup(), null, 2)
-  const filename = `focus-backup-${new Date().toISOString().slice(0, 10)}.json`
+  const filename = `focus-backup-${dateInputValue()}.json`
   const saved = await exportBackupFile(filename, backup, 'application/json')
   if (!saved) return
   const timestamp = Date.now()
@@ -479,9 +541,10 @@ async function importBackupFile(file) {
   try {
     const backup = JSON.parse(await file.text())
     if (backup?.app !== 'Focus' || !Array.isArray(backup.sessions)) throw new Error('Invalid backup')
-    const merged = new Map(state.sessions.map((session) => [session.id, session]))
-    backup.sessions.forEach((session) => session?.id && merged.set(session.id, session))
-    await replaceSessions([...merged.values()])
+    const imported = backup.sessions.filter((session) => session?.id)
+    // Importing is a newer decision than an earlier delete, on every device.
+    SyncApi.markSessionsRestored(imported.map((session) => session.id))
+    await mergeSessions(imported)
     JournalApi.queueSessions(backup.sessions)
     await refreshSessions()
     if (backup.settings && typeof backup.settings === 'object') {
@@ -594,37 +657,38 @@ function sendStartToToday() {
   const title = (state.task || state.subject || '').trim()
   if (!title) { toast('Add a subject or task first.'); return }
   const startedAt = state.timer.startedAt || Date.now()
-  const params = new URLSearchParams({
+  openToday({
     start: title,
     from: 'focus',
     startedAt: new Date(startedAt).toISOString(),
   })
-  window.location.href = `../today/?${params.toString()}`
+}
+
+// Spaces go out as %20: a bare "+" means a plus sign in a typed address.
+function openToday(options) {
+  window.location.href = `../today/?${new URLSearchParams(options).toString().replace(/\+/g, '%20')}`
 }
 
 function sendToToday(session) {
   const title = (session.task || session.subject || '').trim()
   if (!title) { toast('Add a subject or task first.'); return }
-  const params = new URLSearchParams({
+  openToday({
     add: title,
     from: 'focus',
     startedAt: new Date(session.startedAt).toISOString(),
     endedAt: new Date(session.endedAt).toISOString(),
     durationSec: String(session.elapsedSeconds),
   })
-  window.location.href = `../today/?${params.toString()}`
 }
 
 // ---------- URL intake (?task=) — used by Today's "Send to Focus" ----------
 
 function handleUrlIntake() {
-  let params
-  try { params = new URLSearchParams(location.search) } catch { return }
-  const task = params.get('task')
-  const fromParam = params.get('from')
-  try { history.replaceState({}, '', location.pathname + location.hash) } catch { /* ignore */ }
-  if (fromParam !== 'today' || task == null || !task.trim()) return
-  state.task = task.trim().slice(0, 100)
+  const intake = readTaskIntake(location.search, location.hash)
+  if (!intake) return
+  try { history.replaceState({}, '', location.pathname) } catch { /* ignore */ }
+  if (intake.from !== 'today' || !intake.task) return
+  state.task = intake.task
   persistTimer()
   toast('Task filled in from Today.')
 }
@@ -633,22 +697,52 @@ function handleUrlIntake() {
 
 async function removeSession(id) {
   const removed = state.sessions.find((session) => session.id === id)
-  await deleteSession(id)
+  // Marked first, so a sync running right now cannot bring the record back.
+  SyncApi.markSessionsDeleted([id])
+  try {
+    await deleteSession(id)
+  } catch {
+    SyncApi.markSessionsRestored([id])
+    toast('Could not delete this record. Free some storage and try again.')
+    return
+  }
   if (removed) JournalApi.queueSession(removed, { deleted: true, updatedAt: Date.now() })
   await refreshSessions()
   toast('Record deleted.')
   render()
+  pushDeletion()
+}
+
+async function pushDeletion() {
+  if (!SyncApi.isReady()) return
+  try {
+    await SyncApi.pushData({ settings: state.settings, sessions: await getSessions() })
+    readSyncState({ lastError: '' })
+  } catch (error) {
+    // The deletion is stored on this device and goes out with the next sync.
+    readSyncState({ lastError: SyncApi.describeError(error) })
+  }
+  if (state.screen === 'settings') render()
 }
 
 async function removeAllSessions() {
-  const ok = await confirmModal({ title: 'Delete all records?', message: 'Focus records cannot be recovered. Save a backup first if you might need them.', confirmLabel: 'Delete all', danger: true })
+  const ok = await confirmModal({ title: 'Delete all records?', message: `Focus records cannot be recovered${SyncApi.isReady() ? ', and Sync removes them from your other devices too' : ''}. Save a backup first if you might need them.`, confirmLabel: 'Delete all', danger: true })
   if (!ok) return
-  const removed = state.sessions.slice()
-  await clearSessions()
+  const removed = await getSessions()
+  const ids = removed.map((session) => session.id)
+  SyncApi.markSessionsDeleted(ids)
+  try {
+    await clearSessions()
+  } catch {
+    SyncApi.markSessionsRestored(ids)
+    toast('Could not delete the records. Free some storage and try again.')
+    return
+  }
   removed.forEach((session) => JournalApi.queueSession(session, { deleted: true, updatedAt: Date.now() }))
   state.sessions = []
   toast('All records deleted.')
   render()
+  pushDeletion()
 }
 
 // ---------- timer screen handlers ----------
@@ -666,7 +760,7 @@ const timerHandlers = {
   onStart: () => {
     if (state.settings.sound) primeAudio()
     const now = Date.now()
-    setTimer({ ...state.timer, status: 'running', startedAt: now, targetEnd: now + state.timer.remainingSeconds * 1000 })
+    setTimer({ ...state.timer, sessionId: makeId(), status: 'running', startedAt: now, targetEnd: now + state.timer.remainingSeconds * 1000 })
     render()
   },
   onPause: () => {
@@ -759,9 +853,13 @@ async function boot() {
     // IndexedDB/journal startup can finish after window.load has already fired.
     if (document.readyState === 'complete') registerWorker()
     else window.addEventListener('load', registerWorker, { once: true })
+    // The first install also takes control of the page. Nothing changed then, and a
+    // reload would drop the task Today has just handed over.
+    let hadController = Boolean(navigator.serviceWorker.controller)
     let reloaded = false
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (reloaded) return
+      if (!hadController) { hadController = true; return }
       reloaded = true
       window.location.reload()
     })

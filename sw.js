@@ -1,5 +1,5 @@
 // Keep VERSION in step with APP_BUILD in ./src/version.js.
-const VERSION = '2026.11.17-duocheck1'
+const VERSION = '2026.12.23-audit1'
 const CACHE = `focus-${VERSION}`
 
 const CORE_ASSETS = [
@@ -30,7 +30,7 @@ const CORE_ASSETS = [
 // can be cached. Added one by one rather than with addAll: a single failure
 // there must not stop the whole app from installing.
 const OPTIONAL_ASSETS = [
-  '../shared/v1/sync.js',
+  '../shared/v2/sync.js',
   '../shared/v2/journal.js',
 ]
 
@@ -43,12 +43,13 @@ self.addEventListener('install', (event) => {
     // the whole point of bumping VERSION on a real edit.
     await Promise.all(CORE_ASSETS.map(async (path) => {
       const response = await fetch(new URL(path, self.registration.scope), { cache: 'reload' })
+      if (!response.ok) throw new Error(`Missing app asset: ${path}`)
       await cache.put(path, response)
     }))
     await Promise.all(OPTIONAL_ASSETS.map(async (path) => {
       try {
         const response = await fetch(new URL(path, self.registration.scope), { cache: 'reload' })
-        await cache.put(path, response)
+        if (response.ok) await cache.put(path, response)
       } catch { /* the fetch handler caches it on a later run */ }
     }))
     await self.skipWaiting()
@@ -73,27 +74,28 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url)
   if (url.origin !== self.location.origin) return
 
+  // Opening the app (with or without ?task=…) always resolves to the installed
+  // index.html, so the text in the address is never stored. Any other page goes
+  // to the network untouched.
+  const isPage = request.mode === 'navigate'
+  const scopePath = new URL(self.registration.scope).pathname
+  const isShell = isPage && (url.pathname === scopePath || url.pathname === `${scopePath}index.html`)
+  if (isPage && !isShell) return
+
   event.respondWith((async () => {
     const cache = await caches.open(CACHE)
-    const cached = await cache.match(request)
-    const refresh = fetch(request)
-      .then((response) => {
-        if (response.ok && response.type === 'basic') cache.put(request, response.clone())
-        return response
-      })
-      .catch(() => null)
-
-    if (cached) {
-      event.waitUntil(refresh)
-      return cached
+    // A build is served as installed. A new one arrives as a whole with a new sw.js.
+    const cached = await cache.match(isShell ? './index.html' : request)
+    if (cached) return cached
+    try {
+      const response = await fetch(request)
+      if (!isPage && !url.search && response.ok && response.type === 'basic') {
+        event.waitUntil(cache.put(request, response.clone()).catch(() => {}))
+      }
+      return response
+    } catch {
+      return Response.error()
     }
-
-    const fresh = await refresh
-    if (fresh) return fresh
-    if (request.mode === 'navigate') {
-      return (await cache.match('./index.html')) || (await cache.match('./')) || Response.error()
-    }
-    return Response.error()
   })())
 })
 
@@ -101,7 +103,7 @@ self.addEventListener('notificationclick', (event) => {
   event.notification.close()
   event.waitUntil((async () => {
     const clientList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
-    const existing = clientList.find((client) => new URL(client.url).origin === self.location.origin)
+    const existing = clientList.find((client) => client.url.startsWith(self.registration.scope))
     if (existing) {
       await existing.focus()
       return

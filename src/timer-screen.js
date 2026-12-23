@@ -2,7 +2,7 @@
 // updateRing() is the only thing called on every 250ms tick, so an actively
 // focused Subject/Task input never loses focus while a session is running.
 
-import { MODES } from './model.js'
+import { MODES, MAX_TASK_LENGTH } from './model.js'
 import { formatTimer, formatDuration } from './stats.js'
 import { gearIcon, bookIcon, taskIcon } from './icons.js'
 
@@ -188,7 +188,7 @@ export function renderTimerScreen(container, state, handlers) {
     const subjectInput = el('input', { type: 'text', maxlength: '50', placeholder: 'e.g. English', value: subject, disabled: locked && timer.mode !== 'focus' })
     subjectInput.value = subject
     subjectInput.addEventListener('input', (event) => handlers.onSubject(event.target.value))
-    const taskInput = el('input', { type: 'text', maxlength: '100', placeholder: 'e.g. Review vocabulary', disabled: locked && timer.mode !== 'focus' })
+    const taskInput = el('input', { type: 'text', maxlength: String(MAX_TASK_LENGTH), placeholder: 'e.g. Review vocabulary', disabled: locked && timer.mode !== 'focus' })
     taskInput.value = task
     taskInput.addEventListener('input', (event) => handlers.onTask(event.target.value))
     fields.append(

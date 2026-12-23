@@ -201,6 +201,19 @@ export function replaceSessions(sessions) {
   return mutateSessions(() => ({ sessions, deleted: [], replace: true }))
 }
 
+// Adds or updates the given rows and removes the listed ids in one transaction.
+// Everything else stays as it is, whatever was saved in the meantime.
+export function mergeSessions(sessions, removedIds = []) {
+  if (!Array.isArray(sessions)) throw new Error('Invalid session backup')
+  sessions.forEach(validateSession)
+  const incoming = new Set(sessions.map(item => item.id))
+  const removed = new Set(removedIds.filter(id => !incoming.has(id)))
+  return mutateSessions(pending => ({ ...pending,
+    sessions: [...pending.sessions.filter(item => !incoming.has(item.id) && !removed.has(item.id)), ...sessions],
+    deleted: [...new Set([...pending.deleted.filter(id => !incoming.has(id)), ...removed])],
+  }))
+}
+
 export function deleteSession(id) {
   return mutateSessions(pending => ({ ...pending,
     sessions: pending.sessions.filter(item => item.id !== id),

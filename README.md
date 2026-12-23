@@ -19,7 +19,7 @@
 
 ## iCloud 저장 방식
 
-iPhone Safari 웹앱은 사용자의 iCloud Drive를 데이터베이스처럼 자동으로 읽고 쓸 수 없습니다. Focus는 기록을 현재 기기의 IndexedDB에 자동 저장하고, **설정 → iCloud 백업 저장**에서 만든 JSON 파일을 공유 메뉴의 **파일에 저장**으로 iCloud Drive에 보관합니다. **백업 가져오기**로 다른 기기에서도 기록을 복원하거나 합칠 수 있습니다.
+iPhone Safari 웹앱은 사용자의 iCloud Drive를 데이터베이스처럼 자동으로 읽고 쓸 수 없습니다. Focus는 기록을 현재 기기의 IndexedDB에 자동 저장하고, **설정 → Save a backup file**에서 만든 JSON 파일을 공유 메뉴의 **파일에 저장**으로 iCloud Drive에 보관합니다. **Import a backup**로 다른 기기에서도 기록을 복원하거나 합칠 수 있습니다.
 
 빌드 도구 없는 정적 앱입니다. `Published/focus/` 폴더 자체가 배포되는 실물입니다.
 
@@ -33,4 +33,4 @@ iPhone Safari 웹앱은 사용자의 iCloud Drive를 데이터베이스처럼 �
 
 ## 개인정보
 
-과목, 작업 이름과 시간 기록은 자동으로 외부 서버에 전송되지 않습니다. 백업 JSON에는 이 기록이 포함되므로 Public Repository에 업로드하지 마세요.
+동기화와 Journal을 켜지 않으면 과목, 작업 이름과 시간 기록은 외부로 전송되지 않습니다. 켜면 본인의 비공개 저장소에 과목·작업 이름을 포함해 올라갑니다. 백업 JSON에는 이 기록이 포함되므로 Public Repository에 업로드하지 마세요.
