@@ -150,3 +150,32 @@ test('the day count includes the short day of a daylight saving change', () => {
   process.env.TZ = 'America/New_York'
   try { assert.equal(daysInRange('2026-03-01', '2026-03-31'), 31) } finally { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone }
 })
+
+test('when the deletion mark cannot be stored, the record stays and the user is told (audit2)', async () => {
+  const a = device('a')
+  a.api.localStorage.setItem = () => { throw new Error('QuotaExceededError') }
+  assert.equal(a.api.markSessionsDeleted(['x']), false)
+  assert.equal(a.api.markSessionsRestored(['x']), false)
+  assert.equal(device('b').api.markSessionsDeleted(['x']), true)
+
+  const app = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8')
+  const pick = (from, to) => app.slice(app.indexOf(from), app.indexOf(to))
+  const toasts = [], writes = []
+  const context = vm.createContext({
+    Set, JSON, Array, state: { sessions: [session('x')], settings: {} }, render() {}, refreshSessions: async () => {},
+    toast: (message) => toasts.push(message), confirmModal: async () => true, getSessions: async () => [session('x')],
+    deleteSession: async () => writes.push('delete'), clearSessions: async () => writes.push('clear'), mergeSessions: async () => writes.push('merge'),
+    JournalApi: { queueSession() { writes.push('journal') }, queueSessions() { writes.push('journal') } },
+    SyncApi: { isReady: () => false, markSessionsDeleted: () => false, markSessionsRestored: () => false, deletedSessionIds: () => new Set(['x']) },
+  })
+  vm.runInContext(pick('async function removeSession(', '// ---------- timer screen handlers') + pick('async function importBackupFile(', '// ---------- journal ----------'), context)
+  await context.removeSession('x')
+  await context.removeAllSessions()
+  const file = (id) => ({ text: async () => JSON.stringify({ app: 'Focus', sessions: [session(id)] }) })
+  await context.importBackupFile(file('x'))
+  assert.deepEqual(writes, [])
+  assert.equal(toasts.filter((message) => /Free some storage/.test(message)).length, 3)
+  // A record that was never deleted needs no mark, so a full storage does not block it.
+  await context.importBackupFile(file('new'))
+  assert.deepEqual(writes, ['merge', 'journal'])
+})

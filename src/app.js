@@ -543,7 +543,11 @@ async function importBackupFile(file) {
     if (backup?.app !== 'Focus' || !Array.isArray(backup.sessions)) throw new Error('Invalid backup')
     const imported = backup.sessions.filter((session) => session?.id)
     // Importing is a newer decision than an earlier delete, on every device.
-    SyncApi.markSessionsRestored(imported.map((session) => session.id))
+    const deleted = SyncApi.deletedSessionIds()
+    if (!SyncApi.markSessionsRestored(imported.map((session) => session.id)) && imported.some((session) => deleted.has(session.id))) {
+      toast('Could not import: storage is full. Free some storage and try again.')
+      return
+    }
     await mergeSessions(imported)
     JournalApi.queueSessions(backup.sessions)
     await refreshSessions()
@@ -697,8 +701,12 @@ function handleUrlIntake() {
 
 async function removeSession(id) {
   const removed = state.sessions.find((session) => session.id === id)
-  // Marked first, so a sync running right now cannot bring the record back.
-  SyncApi.markSessionsDeleted([id])
+  // Marked first, so a sync running right now cannot bring the record back. Without
+  // the mark the next sync would, so nothing is deleted when it cannot be stored.
+  if (!SyncApi.markSessionsDeleted([id])) {
+    toast('Could not delete this record. Free some storage and try again.')
+    return
+  }
   try {
     await deleteSession(id)
   } catch {
@@ -730,7 +738,10 @@ async function removeAllSessions() {
   if (!ok) return
   const removed = await getSessions()
   const ids = removed.map((session) => session.id)
-  SyncApi.markSessionsDeleted(ids)
+  if (!SyncApi.markSessionsDeleted(ids)) {
+    toast('Could not delete the records. Free some storage and try again.')
+    return
+  }
   try {
     await clearSessions()
   } catch {

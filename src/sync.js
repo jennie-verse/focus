@@ -342,6 +342,7 @@ function readTombstones() {
   return new Map((Array.isArray(rows) ? rows : []).filter((row) => typeof row?.id === 'string').map((row) => [row.id, row]))
 }
 
+// 저장 공간이 없어 표시를 남기지 못하면 false 를 돌려줍니다.
 function changeTombstones(rows) {
   const all = readTombstones()
   let changed = false
@@ -354,7 +355,7 @@ function changeTombstones(rows) {
     all.set(row.id, { id: row.id, deletedAt, ...(restoredAt ? { restoredAt } : {}) })
     changed = true
   })
-  if (changed) writeItem(KEYS.sessionTombstones, JSON.stringify([...all.values()]))
+  return !changed || writeItem(KEYS.sessionTombstones, JSON.stringify([...all.values()]))
 }
 
 function deletedRow(row) {
@@ -368,13 +369,13 @@ export function deletedSessionIds() {
 export function markSessionsDeleted(ids) {
   const all = readTombstones()
   // 다른 기기의 시계가 빨라도 이번 결정이 이기도록 이전 시각보다 반드시 늦게 찍습니다.
-  changeTombstones(ids.map((id) => ({ id, deletedAt: Math.max(Date.now(), (all.get(id)?.restoredAt || 0) + 1) })))
+  return changeTombstones(ids.map((id) => ({ id, deletedAt: Math.max(Date.now(), (all.get(id)?.restoredAt || 0) + 1) })))
 }
 
 export function markSessionsRestored(ids) {
   const all = readTombstones()
   // 아직 받지 못한 다른 기기의 삭제가 나중에 도착해도 이번 가져오기가 이기도록, 표시가 없던 id 도 남깁니다.
-  changeTombstones(ids.map((id) => ({ id, restoredAt: Math.max(Date.now(), (all.get(id)?.deletedAt || 0) + 1) })))
+  return changeTombstones(ids.map((id) => ({ id, restoredAt: Math.max(Date.now(), (all.get(id)?.deletedAt || 0) + 1) })))
 }
 
 /* ── A. 기기 간 동기화 ─────────────────────────────────────────────────── */

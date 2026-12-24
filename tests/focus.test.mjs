@@ -220,7 +220,7 @@ test('wide/unfolded screens: two-column main and settings, touch-action, overscr
   assert.match(css, /input, label, summary, a \{ touch-action: manipulation/)
   assert.match(css, /\.sync-field input \{[^}]*font-size: 16px/)
   const version = await readFile(new URL('../src/version.js', import.meta.url), 'utf8')
-  assert.match(version, /APP_BUILD = '2026\.12\.23-audit1'/)
+  assert.match(version, /APP_BUILD = '2026\.12\.23-audit2'/)
 })
 
 test('landscape side safe-area insets survive the 740px rule and the records summary is a 44px target', async () => {
